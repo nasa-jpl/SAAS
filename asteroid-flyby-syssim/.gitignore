@@ -1,0 +1,37 @@
+# Python bytecode and native extensions
+__pycache__/
+*.py[codz]
+*.so
+
+# Packaging and editable installs
+build/
+dist/
+*.egg-info/
+*.egg
+
+# Test, coverage, and analysis caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyre/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+
+# Environments and local configuration
+.env
+.envrc
+.venv/
+env/
+venv/
+
+# Editor and notebook state
+.idea/
+.vscode/
+.ipynb_checkpoints/
+*.swp
+
+# Local logs and operating-system metadata
+*.log
+.DS_Store

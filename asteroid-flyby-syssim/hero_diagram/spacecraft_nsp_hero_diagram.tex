@@ -1,0 +1,130 @@
+% Compile here: latexmk -pdf spacecraft_nsp_hero_diagram.tex
+% Keep assets/ beside this file. All text, geometry and colors are editable.
+\documentclass[tikz,border=2mm]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,graphicx,amsmath,amssymb}
+\usetikzlibrary{arrows.meta}
+\definecolor{ink}{HTML}{14213D}
+\definecolor{muted}{HTML}{53657D}
+\definecolor{paper}{HTML}{F5F8FC}
+\definecolor{line}{HTML}{C9D5E4}
+\definecolor{navy}{HTML}{174A7E}
+\definecolor{orange}{HTML}{B65C27}
+\definecolor{teal}{HTML}{23796B}
+\definecolor{purple}{HTML}{6F5AA8}
+\definecolor{softblue}{HTML}{EAF3FA}
+\definecolor{softorange}{HTML}{FFF1E8}
+\definecolor{softteal}{HTML}{EAF7F3}
+\definecolor{softpurple}{HTML}{F2EEFA}
+\tikzset{
+ card/.style={rounded corners=1.8mm,draw=line,fill=white,line width=.65pt},
+ box/.style={rounded corners=1.3mm,line width=.6pt},
+ flow/.style={-{Latex[length=2mm]},draw=navy,line width=1pt},
+ train/.style={-{Latex[length=1.7mm]},draw=orange,dashed,line width=.8pt},
+ txt/.style={anchor=north west,inner sep=0pt,outer sep=0pt,align=left,text=ink,
+             font=\sffamily\fontsize{6.8}{8.6}\selectfont},
+ head/.style={font=\sffamily\bfseries\fontsize{8.5}{10}\selectfont},
+ small/.style={text=muted,font=\sffamily\fontsize{6.1}{7.8}\selectfont},
+ label/.style={text=muted,font=\sffamily\bfseries\fontsize{6.8}{8}\selectfont}
+}
+% Explicit widths and zero padding prevent headings from overrunning cards.
+\newcommand{\Text}[5][]{\node[txt,text width=#4cm,#1] at (#2,#3) {#5};}
+\begin{document}
+\hyphenpenalty=10000
+\begin{tikzpicture}[x=1cm,y=1cm]
+\path[use as bounding box] (0,0) rectangle (18,11.6);
+\path[fill=paper,rounded corners=2mm] (0,0) rectangle (18,11.6);
+\Text[font=\sffamily\bfseries\fontsize{14}{17}\selectfont]{.55}{11.15}{16.9}
+ {Neurosymbolic fault protection for spacecraft}
+\Text[text=muted,font=\sffamily\fontsize{8}{10}\selectfont]{.55}{10.58}{16.9}
+ {Combine learned evidence with model-based diagnosis (MBD) and explicit spacecraft recovery rules.}
+
+% Main architectural cards.
+\draw[card] (.55,3.9) rectangle (4.20,10.05);
+\draw[card] (4.75,3.9) rectangle (8.40,10.05);
+\draw[card,draw=navy,line width=1.1pt,fill=softblue] (8.95,3.9) rectangle (13.30,10.05);
+\draw[card] (13.85,3.9) rectangle (17.45,10.05);
+\Text[label]{.82}{9.79}{3.1}{FLIGHT EXAMPLES}
+\Text[label]{5.02}{9.79}{3.1}{EVIDENCE INTERFACE}
+\Text[label,text=navy]{9.24}{9.79}{3.75}{PROPOSED NSP CORE}
+\Text[label]{14.12}{9.79}{3.1}{RECOVERY + OUTCOME}
+
+% RWA: independent icon and text slots.
+\draw[box,draw=line,fill=paper] (.82,6.9) rectangle (3.93,9.35);
+\Text[head,font=\sffamily\bfseries\fontsize{7.5}{9}\selectfont]{1.02}{9.13}{2.71}{Telemetry + history}
+\node[inner sep=0pt] at (1.63,8.07)
+ {\includegraphics[width=1.08cm,height=1.12cm,keepaspectratio]{assets/reaction_wheel.png}};
+\Text[small]{2.30}{8.65}{1.42}{\textbf{Inputs}\\Sensor data\\Command log}
+\Text[small]{1.02}{7.62}{2.71}{\textbf{Ex. FP question}\\Why was unloading missed?}
+
+% Asteroid PNG is isolated from its caption.
+\draw[box,draw=purple!35,fill=softpurple] (.82,4.22) rectangle (3.93,6.65);
+\Text[head]{1.02}{6.42}{2.71}{Optical navigation}
+\node[inner sep=0pt] at (1.60,5.51)
+ {\includegraphics[width=1.05cm,height=1.1cm,keepaspectratio]{assets/asteroid.png}};
+\Text[small]{2.30}{5.94}{1.42}{\textbf{Inputs}\\Camera\\image stream}
+\Text[small]{1.02}{4.94}{2.71}{\textbf{Ex. FP question}\\Can OpNav use this image?}
+
+% Conventional and learned evidence.
+\draw[box,draw=teal!45,fill=softteal] (5.02,7.12) rectangle (8.13,9.35);
+\Text[head]{5.24}{9.12}{2.67}{Heritage evidence}
+\Text[small]{5.24}{8.62}{2.67}{Monitors + MBD interpret\\wheel momentum,\\temperature and modes.}
+\Text[font=\ttfamily\fontsize{6}{7.5}\selectfont,text=teal]{5.24}{7.64}{2.67}{star\_tracker\_healthy}
+\draw[box,draw=orange!45,fill=softorange] (5.02,4.92) rectangle (8.13,6.85);
+\Text[head]{5.24}{6.61}{2.67}{Learned predicates}
+\Text[small]{5.24}{6.13}{2.67}{Encoders infer limb visibility, shadowing and temporal anomalies.}
+\Text[font=\ttfamily\fontsize{5.7}{7}\selectfont,text=orange]{5.24}{5.30}{2.67}{P(opnav\_unreliable | I)}
+\Text[small,text=orange]{5.06}{4.63}{3.02}{\textbf{Statistical assurance}\\Observation $\rightarrow$ predicates}
+
+% Illustrative logic, not runnable Scallop syntax.
+\Text[head,font=\sffamily\bfseries\fontsize{10}{12}\selectfont]{9.24}{9.15}{3.74}
+ {Differentiable\\Scallop program}
+\Text[small]{9.24}{8.12}{3.74}
+ {Probabilistic Datalog combines learned relations with engineering knowledge.}
+\draw[box,draw=navy!35,fill=white] (9.24,5.98) rectangle (13.01,7.29);
+\Text[font=\ttfamily\fontsize{6}{8.2}\selectfont]{9.45}{7.08}{3.34}
+ {unreliable\_opnav($t$) $\land$\\vision\_imu\_disagree($t$) $\land$\\star\_tracker\_healthy($t$)\\$\Rightarrow$ reject\_opnav($t$)}
+\Text[small,text=navy]{9.24}{5.74}{3.74}{\textbf{Example assurance query}}
+\Text[small]{9.24}{5.37}{3.74}{Can \texttt{accept\_opnav(t)} and\\\texttt{reject\_opnav(t)} both be derived\\for the same spacecraft state?}
+\Text[small,text=navy]{9.24}{4.48}{3.74}{\textbf{Conditional assurance}\\Check rules over symbolic states}
+
+% Satellite PNG and action outcomes.
+\node[inner sep=0pt] at (15.65,8.53)
+ {\includegraphics[width=1.85cm,height=1.85cm,keepaspectratio]{assets/satellite.png}};
+\Text[head,align=center]{14.15}{7.38}{3.0}{Recovery action}
+\Text[small,align=center]{14.15}{6.88}{3.0}
+ {Reject / downweight OpNav\\Unload wheel momentum\\Reconfigure / enter safe mode}
+\draw[box,draw=teal!40,fill=softteal] (14.12,4.44) rectangle (17.18,5.62);
+\Text[head,font=\sffamily\bfseries\fontsize{7.4}{9}\selectfont,align=center]{14.33}{5.40}{2.64}{Task outcome}
+\Text[small,align=center]{14.33}{5.00}{2.64}{Navigation / pointing error\\Recovery success}
+\draw[flow] (15.65,5.96)--(15.65,5.65);
+
+% Solid = forward inference; dashed orange = offline training supervision.
+\draw[flow] (4.20,8.10)--(4.75,8.10);
+\draw[flow] (4.20,5.62)--(4.75,5.62);
+\draw[flow] (8.40,6.45)--(8.95,6.45);
+\draw[flow] (13.30,6.45)--(13.85,6.45);
+\draw[train] (15.65,4.44)--(15.65,3.44)--(6.58,3.44)--(6.58,3.86);
+\node[txt,anchor=center,fill=paper,inner sep=1mm,text=orange,align=center,
+ text width=7.9cm,font=\sffamily\fontsize{6.4}{8}\selectfont] at (11.0,3.44)
+ {Offline task supervision: gradients through the symbolic program};
+
+% Comparison describes architectural goals, not measured results.
+\Text[label]{.55}{2.98}{16.9}{ARCHITECTURAL COMPARISON: RELEVANCE TO FLIGHT OPERATIONS}
+\draw[box,draw=line,fill=white] (.55,.4) rectangle (5.45,2.63);
+\draw[box,draw=navy,fill=softblue,line width=1pt] (5.72,.4) rectangle (12.28,2.63);
+\draw[box,draw=purple!40,fill=softpurple] (12.55,.4) rectangle (17.45,2.63);
+\Text[label]{.80}{2.41}{4.4}{MODEL-BASED DIAGNOSIS}
+\Text[head]{.80}{1.99}{4.4}{Livingstone / MONSID}
+\Text[small]{.80}{1.50}{4.4}{Supports onboard diagnosis using engineered spacecraft models. Coverage depends on model scope and fidelity.}
+\Text[small,text=navy]{.80}{.67}{4.4}{Flight use: onboard health reasoning}
+\Text[label,text=navy]{5.99}{2.41}{6.02}{PROPOSED NEUROSYMBOLIC FP}
+\Text[head]{5.99}{1.99}{6.02}{Learned evidence + explicit recovery}
+\Text[small]{5.99}{1.50}{6.02}{Target: autonomous recovery with limited ground contact and sparse fault labels, while retaining heritage monitors and inspectable response rules.}
+\Text[small,text=navy]{5.99}{.67}{6.02}{Flight case: uncertain environments; reviewable recovery logic}
+\Text[label,text=purple]{12.80}{2.41}{4.4}{PURE NEURAL FP}
+\Text[head]{12.80}{1.99}{4.4}{Direct sensor-to-action policy}
+\Text[small]{12.80}{1.50}{4.4}{Can learn onboard responses from data; recovery rules and command choices remain implicit in network parameters.}
+\Text[small,text=purple]{12.80}{.67}{4.4}{Flight challenge: recovery assurance}
+\end{tikzpicture}
+\end{document}

@@ -7,14 +7,14 @@ authors = [
 ]
 dependencies = [
     "matplotlib",
+    "numpy",
+    "rich",
     "rustworkx",
-    "toml",
-    "tqdm",
-    "numpy"
+    "scipy",
+    "torch>=2.0"
 ]
 
 [project.optional-dependencies]
 test = [
     "pytest>=7.0",
-    "scipy"
 ]

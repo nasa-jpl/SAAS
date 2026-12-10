@@ -1,344 +1,506 @@
-from typing import List, Union, Tuple, Dict
-from os import PathLike, path, makedirs
+from __future__ import annotations
+
 from datetime import datetime
+from fractions import Fraction
+from math import gcd, lcm
+from pathlib import Path
+from typing import Callable, Iterable
 
 import rustworkx as rwx
-from rustworkx.visualization import mpl_draw
-import numpy as np
-from tqdm import tqdm
-import toml
+from rich.progress import (
+    BarColumn,
+    Progress,
+    ProgressColumn,
+    TaskProgressColumn,
+    TextColumn,
+    TimeElapsedColumn,
+    TimeRemainingColumn,
+)
+from rich.text import Text
 
+from syssim.core.fault import Fault, FaultContext
+from syssim.core.logging import CsvSimulationLogger
 from syssim.core.node import Node
-from syssim.fault import FaultBasic
-from syssim.core.fault import Fault
+from syssim.core.port import InputPort, OutputPort, PortSample
 
 
 class NodeSystem:
-    def __init__(self):
-        """Simulatable collection of nodes connected by ports.
+    """Collection of connected nodes, faults, schedules, and logs.
 
-        The system owns all nodes, computes an execution order by topological
-        sort, evaluates faults, and iterates the simulation timeline.
+    Parameters
+    ----------
+    strict_types : bool, optional
+        Enforce declared port and parameter type contracts at runtime.
+    enable_faults : bool, optional
+        Evaluate and apply registered faults during simulation.
+    """
 
-        Notes
-        -----
-        This class is analogous to a Simulink diagram: add nodes, connect
-        their ports, register faults, then call :meth:`simulate`.
+    def __init__(self, *, strict_types: bool = False, enable_faults: bool = True):
+        self.strict_types = bool(strict_types)
+        self.enable_faults = bool(enable_faults)
+        self._nodes: list[Node] = []
+        self._faults: list[Fault] = []
+        self._detected_faults: list[tuple[str, float]] = []
+        self._fault_history: dict[float, dict[str, bool]] = {}
+        self._ex_plan: list[Node] = []
+        self._period_steps: dict[Node, int] = {}
+        self._base_dt = 0.01
+        self._base_dt_fraction = Fraction(1, 100)
+        self._t = 0.0
+        self._step_index = 0
+        self._initialized = False
+        self._output_dir: Path | None = None
+        self._logger: CsvSimulationLogger | None = None
+
+    def __repr__(self) -> str:
+        """Return a compact text summary of registered nodes and ports.
+
+        Returns
+        -------
+        str
+            One line per node in the system.
         """
-        self._ex_plan: List[Node] = None
-        self._nodes: List[Node] = list()
-        self._faults : List[Fault] = list()
-        self._detected_faults = list()
-        self._fault_history: Dict[float, Dict[str, bool]] = {}  # Track fault status over time
+        lines = []
+        for node in self._nodes:
+            ports = [port.attr_name for port in node.iter_ports()]
+            lines.append(f"{node.name} = {node.__class__.__name__}: {', '.join(ports)}")
+        return "\n".join(lines)
 
-    def __repr__(self):
-        output = ""
-        for n in self._nodes:
-            output += f"{n.name} = {n.__class__.__name__}:\n\t"
-            for p in n.i:
-                output += f"{p.name}\n\t"
-            for p in n.o:
-                output += f"{p.name}\n\t"
-            output += "\n"
-        return output
+    @property
+    def nodes(self) -> tuple[Node, ...]:
+        """Registered nodes.
 
-    def add_node(self, n: Node):
+        Returns
+        -------
+        tuple of Node
+            Nodes in insertion order.
+        """
+        return tuple(self._nodes)
+
+    @property
+    def faults(self) -> tuple[Fault, ...]:
+        """Registered faults.
+
+        Returns
+        -------
+        tuple of Fault
+            Faults in insertion order.
+        """
+        return tuple(self._faults)
+
+    def add_node(self, node: Node) -> Node:
         """Register a node with the system.
 
         Parameters
         ----------
-        n : Node
-            Node instance to register.
-
-        Raises
-        ------
-        Exception
-            If a node with the same name already exists in the system.
-        """
-        names = [n.name for n in self._nodes]
-        if n.name == None:
-            node_type = n.__class__.__name__
-            i = 1
-            default_name = f"{node_type}-{i}"
-            while default_name in names:
-                i += 1
-                default_name = f"{node_type}-{i}"
-            n.name = default_name
-        elif n.name in names:
-            raise Exception(
-                f"Node with name {n.name} already in diagram. Cannot add node."
-            )
-
-        self._nodes.append(n)
-        n._system = self
-
-    def add_faults(self, fault : Union[Fault, List[Fault]]):
-        """Register one or more faults.
-
-        Parameters
-        ----------
-        fault : Fault or list of Fault
-            Faults that have already been attached to a port or parameter.
-
-        Raises
-        ------
-        Exception
-            If a provided object is not an instance of :class:`Fault`.
-        """
-        if isinstance(fault, Fault):
-            self._faults.append(fault)
-        else:
-            for f in fault:
-                if isinstance(f, Fault):
-                    self._faults.append(f)
-                else:
-                    raise Exception(
-                        "Faults must be of type Fault or a subclass of Fault."
-                    )
-
-    def detect_fault(self, name: str, time: float):
-        """Record a detected fault event.
-
-        Parameters
-        ----------
-        name : str
-            Name of the detected fault.
-        time : float
-            Simulation time of the detection.
-        """
-        self._detected_faults.append((name, time))
-
-    def get_node(self, node_name: str) -> Node:
-        """Return a node by name.
-
-        Parameters
-        ----------
-        node_name : str
-            Name of the node.
+        node : Node
+            Node instance to add.
 
         Returns
         -------
         Node
-            Matching node or ``None`` if not present.
+            The same node after name assignment and strictness configuration.
+
+        Raises
+        ------
+        ValueError
+            If another registered node already has the requested name.
         """
-        for n in self._nodes:
-            if n.name == node_name:
-                return n
-    # NOTE Deprecated for now
-    # def get_faults(self, node: Node) -> List:
-    #     """Get all the fauts registered for a given node in the system
+        names = {item.name for item in self._nodes}
+        if node.name is None:
+            node.name = self._default_name(node.__class__.__name__, names)
+        elif node.name in names:
+            raise ValueError(f"Node with name {node.name!r} is already registered")
+        node._system = self
+        node.set_strict_types(self.strict_types)
+        self._nodes.append(node)
+        return node
 
-    #     Args:
-    #         node (Node): the node
+    def add_faults(self, faults: Fault | Iterable[Fault]) -> None:
+        """Register one or more faults with the system.
 
-    #     Returns:
-    #         List[Faults]: list of faults for this node
-    #     """
-    #     return self._faults[node]
+        Parameters
+        ----------
+        faults : Fault or iterable of Fault
+            Fault instance or collection of instances to add.
 
-    def get_fault_detections(self) -> List[Tuple[str, float]]:
-        """Return all fault detections.
+        Raises
+        ------
+        TypeError
+            If any object is not a ``Fault``.
+        ValueError
+            If another registered fault already has the requested name.
+        """
+        if isinstance(faults, Fault):
+            faults = (faults,)
+        names = {fault.name for fault in self._faults if fault.name is not None}
+        for fault in faults:
+            if not isinstance(fault, Fault):
+                raise TypeError("add_faults expects Fault instances")
+            if fault.name is None:
+                fault.name = self._default_name(fault.__class__.__name__, names)
+            elif fault.name in names:
+                raise ValueError(f"Fault with name {fault.name!r} is already registered")
+            names.add(fault.name)
+            self._faults.append(fault)
+
+    def detect_fault(self, name: str, time: float) -> None:
+        """Record an externally detected fault event.
+
+        Parameters
+        ----------
+        name : str
+            Fault name or detection label.
+        time : float
+            Simulation time of the detection.
+        """
+        self._detected_faults.append((name, float(time)))
+
+    def get_node(self, node_name: str) -> Node | None:
+        """Return a registered node by name.
+
+        Parameters
+        ----------
+        node_name : str
+            Name assigned to the node.
 
         Returns
         -------
-        list of tuple
-            Pairs of fault name and detection time.
+        Node or None
+            Matching node, or ``None`` if absent.
         """
-        return self._detected_faults
+        return next((node for node in self._nodes if node.name == node_name), None)
 
-    def get_faults(self) -> List:
-        """Return registered faults.
+    def get_faults(self) -> list[Fault]:
+        """Return registered faults as a mutable copy.
 
         Returns
         -------
         list of Fault
-            Faults attached to the system.
+            Registered faults in insertion order.
         """
-        return self._faults
+        return list(self._faults)
 
-    def get_output_dir(self) -> str:
-        """Directory path for simulation outputs.
+    def get_fault_detections(self) -> list[tuple[str, float]]:
+        """Return recorded fault detections.
 
         Returns
         -------
-        str or None
-            Full path to the run-specific output directory, or ``None`` if not
-            set.
+        list of tuple
+            Pairs ``(name, time)`` recorded by ``detect_fault``.
         """
-        if (
-            self._sim_name != None
-            and self._sim_start_time != None
-            and self._save_dir != None
-        ):
-            return f"{self._save_dir}/{self._sim_name}-{self._sim_start_time}/".replace(
-                " ", "-"
-            )
-        else:
-            return None
+        return list(self._detected_faults)
 
-    def get_fault_history(self) -> Dict[float, Dict[str, bool]]:
-        """Return the recorded fault activation timeline.
+    def get_fault_history(self) -> dict[float, dict[str, bool]]:
+        """Return fault active-state history.
 
         Returns
         -------
         dict
             Mapping from simulation time to ``{fault_name: active}``.
         """
-        return self._fault_history.copy()
+        return dict(self._fault_history)
 
-    def simulate(
-        self, t_f: float, dt=0.01, save_dir=None, sim_name=None, batches: int = 1
-    ):
-        """Run one or more simulation batches.
+    def get_output_dir(self) -> str | None:
+        """Return the active simulation output directory.
+
+        Returns
+        -------
+        str or None
+            Output directory path, or ``None`` when no directory is active.
+        """
+        return None if self._output_dir is None else str(self._output_dir)
+
+    def initialize(self, dt: float | None = None) -> None:
+        """Prepare nodes, faults, timing, and execution order for a run.
 
         Parameters
         ----------
-        t_f : float
-            Final simulation time (exclusive).
         dt : float, optional
-            Default node period when not explicitly set on a node, by default
-            0.01.
-        save_dir : str, optional
-            Directory where results (plots, artifacts) should be saved.
-        sim_name : str, optional
-            Name of the simulation run, used to build the output directory.
-        batches : int, optional
-            Number of realizations to run. Each batch reinitializes nodes and
-            re-randomizes fault statistics.
+            Default sample period for nodes that do not define one.
         """
-        if batches == 1:
-            self._simulation_iterate(t_f, dt, save_dir, sim_name)
-        else:
-            for i in tqdm(range(batches), desc="Simulation Batches", position=0):
-                self._simulation_iterate(t_f, dt, save_dir, sim_name)
-
-    def compile(self) -> List[Node]:
-        """Topologically sort nodes to obtain an execution order.
-
-        Returns
-        -------
-        list of Node
-            Nodes in the order they should be executed.
-
-        Raises
-        ------
-        Exception
-            If the graph contains a cycle (algebraic loop).
-        """
-        dg = self._build_dependency_graph()
-        try:
-            topo_i = rwx.topological_sort(dg)
-        except rwx.DAGHasCycle:
-            mpl_draw(dg, with_labels=True, labels=lambda n: n.name)
-            raise Exception("Failed to compile graph. Topological cycle detected.")
-        return [dg[i] for i in reversed(topo_i)]
-
-    def _simulation_iterate(self, t_f: float, dt: float, save_dir: str, sim_name: str):
-        """Run a single realization of the system.
-
-        Parameters
-        ----------
-        t_f : float
-            Final simulation time.
-        dt : float
-            Default simulation step.
-        save_dir : str
-            Output directory for artifacts.
-        sim_name : str
-            Simulation name for directory construction.
-        """
-        self._sim_start_time = datetime.now()
-        self._save_dir = save_dir
-        self._sim_name = sim_name
-        self._fault_history.clear()  # Reset fault history for new simulation
-
-        if self.get_output_dir() != None:
-            if not path.exists(self.get_output_dir()):
-                makedirs(self.get_output_dir())
-
-        for n in self._nodes:
-            # If the nodes execution period is not set, then set it from the the default given in the call.
-            if n.period == None:
-                n.period = dt
-
-        # Compile to get execution plan
+        self._prepare_timing(dt)
         self._ex_plan = self.compile()
-        self._schedule = self._build_schedule(t_f)
-
-        # Initialize all blocks
-        for n in self._nodes:
-            n.initialize()
-        for f in self._faults:
-            f.initialize()
-
-        for st, ns in tqdm(
-            self._schedule.items(), leave=False, position=1, desc=f"Sim --- {sim_name}"
-        ):
-            # print(f"Processing time step {st}...")
-            # Update each fault
-            for f in self._faults:
-                f.update(st)
-
-            # Record fault status at this timestep
-            fault_status = {}
-            for f in self._faults:
-                fault_status[f.name] = f.triggered and f.active
-            self._fault_history[st] = fault_status
-
-            # Get all times and nodes to update at each time
-            for n in self._ex_plan:
-                if n in ns:
-                    # If the node should be updated at this time, update it.
-                    n.update(st)
-
-        # Finalize all blocks with fault history
-        for n in self._nodes:
-            n.finalize(fault_history=self._fault_history)
-
+        self._t = 0.0
+        self._step_index = 0
+        self._fault_history.clear()
         self._detected_faults.clear()
+        for node in self._nodes:
+            for parameter in node.iter_parameters():
+                parameter.reset()
+            node.initialize()
+        for fault in self._faults:
+            fault.initialize()
+        self._initialized = True
 
-    def _build_dependency_graph(self) -> rwx.PyDAG:
-        """Build a dependency graph for the current nodes.
-
-        Returns
-        -------
-        rustworkx.PyDAG
-            DAG with nodes corresponding to simulation nodes and edges pointing
-            from dependents to dependencies.
-        """
-        dg = rwx.PyDAG()
-        ndinx = dg.add_nodes_from(self._nodes)
-        for ni in ndinx:
-            n = self._nodes[ni]
-            for p in n.depends():
-                pi = self._nodes.index(p)
-                dg.add_edge(ni, pi, None)
-        return dg
-
-    def _build_schedule(self, tf: float) -> Dict[float, List[Node]]:
-        """Construct the simulation schedule.
+    def step(self, dt: float | None = None) -> dict[str, PortSample]:
+        """Advance the system by one manual step.
 
         Parameters
         ----------
-        tf : float
-            Final time (exclusive).
+        dt : float, optional
+            Step duration. Defaults to the prepared base timestep.
 
         Returns
         -------
         dict
-            Mapping time step to list of nodes scheduled for update.
+            Port samples keyed by fully qualified port name.
         """
-        sched = {}
-        for n in self._nodes:
-            for t in np.arange(0, tf, n.period):
-                if t in sched.keys():
-                    sched[t] += [n]
-                else:
-                    sched[t] = [n]
-        return dict(sorted(sched.items()))
+        if not self._initialized:
+            self.initialize(dt)
+        step_dt = self._base_dt if dt is None else float(dt)
+        self._t = round(self._t + step_dt, 12)
+        self._step_index += max(1, round(step_dt / self._base_dt))
+        self._run_time(self._t)
+        return self.samples()
 
-    def _initialize_faults(self):
-        """Generate initial realizations of faults."""
-        for fault_list in self._faults.values():
-            for f in fault_list:
-                f._gen_state()
+    def finalize(self) -> None:
+        """Finalize nodes, close log files, and clear initialized state."""
+        for node in self._nodes:
+            node.finalize(fault_history=self._fault_history)
+        if self._logger is not None:
+            self._logger.close()
+            self._logger = None
+        self._initialized = False
+
+    def simulate(
+        self,
+        t_f: float,
+        dt: float | None = None,
+        *,
+        log_dir: str | Path | None = None,
+        save_dir: str | Path | None = None,
+        sim_name: str | None = None,
+        log_values: bool = True,
+        log_faults: bool = True,
+        enable_faults: bool | None = None,
+        batches: int = 1,
+        show_progress: bool = True,
+        stop_when: Callable[[NodeSystem], bool] | None = None,
+    ) -> None:
+        """Simulate the system until a final time.
+
+        Parameters
+        ----------
+        t_f : float
+            Final simulation time in seconds.
+        dt : float, optional
+            Default sample period for nodes without an explicit period.
+        log_dir : str or pathlib.Path, optional
+            Directory for CSV logs. Logging is disabled when omitted.
+        save_dir : str or pathlib.Path, optional
+            Output directory for nodes that save artifacts without CSV logs.
+        sim_name : str, optional
+            Run name used to create timestamped output subdirectories.
+        log_values : bool, optional
+            Write port and parameter values to ``values.csv``.
+        log_faults : bool, optional
+            Write fault states to ``faults.csv``.
+        enable_faults : bool, optional
+            Temporary override for fault evaluation during this simulation.
+        batches : int, optional
+            Number of independent simulation batches to run.
+        show_progress : bool, optional
+            Display a Rich progress bar.
+        stop_when : callable, optional
+            End the current batch after a fully executed and logged tick when
+            this evaluator returns true. Finalization still runs. The evaluator
+            must not mutate the system; it is not a mid-tick controller callback.
+        """
+        previous_enable_faults = self.enable_faults
+        if enable_faults is not None:
+            self.enable_faults = bool(enable_faults)
+        try:
+            task_id = None
+            with self._progress_bar(show_progress) as progress:
+                for batch in range(batches):
+                    self._output_dir = self._resolve_output_dir(log_dir, save_dir, sim_name, batch, batches)
+                    self._logger = (
+                        CsvSimulationLogger(self._output_dir, values=log_values, faults=log_faults)
+                        if log_dir is not None
+                        else None
+                    )
+                    self.initialize(dt)
+                    if task_id is None:
+                        task_id = progress.add_task("Simulating", total=self._simulation_steps(t_f) * batches)
+                    if batches > 1:
+                        progress.update(task_id, description=f"Simulating batch {batch + 1}/{batches}")
+                    while self._t < t_f - 1e-12:
+                        self._run_time(self._t)
+                        progress.advance(task_id)
+                        if stop_when is not None and stop_when(self):
+                            break
+                        self._step_index += 1
+                        self._t = round(float(self._step_index * self._base_dt_fraction), 12)
+                    self.finalize()
+        finally:
+            self.enable_faults = previous_enable_faults
+
+    def compile(self) -> list[Node]:
+        """Topologically sort registered nodes by port dependencies.
+
+        Returns
+        -------
+        list of Node
+            Execution plan for one simulation timestep.
+
+        Raises
+        ------
+        ValueError
+            If a dependency node is not registered with the system.
+        RuntimeError
+            If the node dependency graph contains an algebraic cycle.
+        """
+        dependencies = {node: tuple(node.depends()) for node in self._nodes}
+        unknown = {dep for deps in dependencies.values() for dep in deps if dep not in self._nodes}
+        if unknown:
+            names = ", ".join(dep.name or dep.__class__.__name__ for dep in unknown)
+            raise ValueError(f"Node dependencies are not registered in the system: {names}")
+
+        graph = rwx.PyDAG()
+        node_indices = graph.add_nodes_from(self._nodes)
+        node_to_index = dict(zip(self._nodes, node_indices))
+        for node, deps in dependencies.items():
+            for dependency in deps:
+                graph.add_edge(node_to_index[dependency], node_to_index[node], None)
+
+        try:
+            return [graph[index] for index in rwx.topological_sort(graph)]
+        except rwx.DAGHasCycle as exc:
+            raise RuntimeError("Failed to compile node graph; topological cycle detected") from exc
+
+    def samples(self) -> dict[str, PortSample]:
+        """Return all current port samples.
+
+        Returns
+        -------
+        dict
+            Port samples keyed by fully qualified port name.
+        """
+        return {port.full_name: port.read() for node in self._nodes for port in node.iter_ports()}
+
+    def parameter_values(self) -> dict[str, object]:
+        """Return all current parameter values.
+
+        Returns
+        -------
+        dict
+            Parameter values keyed by fully qualified parameter name.
+        """
+        return {parameter.full_name: parameter.value for node in self._nodes for parameter in node.iter_parameters()}
+
+    def _run_time(self, time: float) -> None:
+        has_faults = bool(self._faults)
+        if has_faults:
+            self._evaluate_faults(time)
+        for node in self._ex_plan:
+            if self._node_due(node):
+                if has_faults and self.enable_faults:
+                    self._apply_faults(time, node, {"input", "parameter"})
+                node.update(time)
+                if has_faults and self.enable_faults:
+                    self._apply_faults(time, node, {"output"})
+        self._fault_history[time] = {fault.name: fault.active for fault in self._faults}
+        if self._logger is not None:
+            self._logger.log_values(time, self)
+            self._logger.log_faults(time, self._faults)
+
+    def _evaluate_faults(self, time: float) -> None:
+        for fault in self._faults:
+            context = FaultContext(self, fault, time, fault.targets)
+            fault.evaluate(context) if self.enable_faults else setattr(fault, "_active", False)
+
+    def _apply_faults(self, time: float, node: Node, kinds: set[str]) -> None:
+        if not self.enable_faults:
+            return
+        for fault in self._faults:
+            if not fault.active:
+                continue
+            targets = [target for target in fault.targets if _target_matches_node(target, node, kinds)]
+            if targets:
+                fault.mutate(FaultContext(self, fault, time, targets))
+
+    def _node_due(self, node: Node) -> bool:
+        return self._step_index % self._period_steps[node] == 0
+
+    def _prepare_timing(self, dt: float | None) -> None:
+        default_period = 0.01 if dt is None else float(dt)
+        periods = []
+        for node in self._nodes:
+            if node.period is None:
+                node.period = default_period
+            periods.append(_fraction(node.period))
+        self._base_dt_fraction = _fraction_gcd(periods)
+        self._base_dt = float(self._base_dt_fraction)
+        self._period_steps = {node: int(_fraction(node.period) / self._base_dt_fraction) for node in self._nodes}
+
+    def _simulation_steps(self, t_f: float) -> int:
+        final_time = float(t_f) - 1e-12
+        if final_time <= 0.0:
+            return 0
+        return int(Fraction(str(final_time)) // self._base_dt_fraction) + 1
+
+    @staticmethod
+    def _progress_bar(show_progress: bool) -> Progress:
+        return Progress(
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            TaskProgressColumn(),
+            StepsPerSecondColumn(),
+            TimeElapsedColumn(),
+            TimeRemainingColumn(),
+            disable=not show_progress,
+        )
+
+    def _resolve_output_dir(self, log_dir, save_dir, sim_name, batch: int, batches: int) -> Path | None:
+        base = log_dir if log_dir is not None else save_dir
+        if base is None:
+            return None
+        path = Path(base)
+        if sim_name:
+            suffix = datetime.now().strftime("%Y%m%d-%H%M%S")
+            name = f"{sim_name}-{suffix}"
+            if batches > 1:
+                name = f"{name}-batch-{batch + 1}"
+            path = path / name
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    @staticmethod
+    def _default_name(class_name: str, existing: set[str | None]) -> str:
+        index = 1
+        while f"{class_name}-{index}" in existing:
+            index += 1
+        return f"{class_name}-{index}"
+
+
+def _target_matches_node(target, node: Node, kinds: set[str]) -> bool:
+    if "input" in kinds and isinstance(target, InputPort) and target.node is node:
+        return True
+    if "output" in kinds and isinstance(target, OutputPort) and target.node is node:
+        return True
+    return "parameter" in kinds and getattr(target, "node", None) is node and hasattr(target, "set")
+
+
+def _fraction(value: float) -> Fraction:
+    return Fraction(str(float(value))).limit_denominator(1_000_000)
+
+
+def _fraction_gcd(values: Iterable[Fraction]) -> Fraction:
+    values = tuple(values)
+    numerator_gcd = values[0].numerator
+    denominator_lcm = values[0].denominator
+    for value in values[1:]:
+        numerator_gcd = gcd(numerator_gcd, value.numerator)
+        denominator_lcm = lcm(denominator_lcm, value.denominator)
+    return Fraction(numerator_gcd, denominator_lcm)
+
+
+class StepsPerSecondColumn(ProgressColumn):
+    """Render simulation step throughput in the progress bar."""
+
+    def render(self, task) -> Text:
+        speed = task.speed
+        if speed is None:
+            return Text("? steps/s")
+        return Text(f"{speed:.1f} steps/s")

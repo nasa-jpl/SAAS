@@ -1,1 +1,33 @@
-from .basic_fault import FaultBasic
+from .typed import (
+    BiasDriftFault,
+    CorrelatedFaultGroup,
+    DeadRegionImageFault,
+    FaultMetadata,
+    FaultSchedule,
+    FaultTarget,
+    IntermittentDropoutFault,
+    IntermittentSchedule,
+    LossOfEffectivenessFault,
+    ScaleFault,
+    ScheduledFault,
+    StuckValueFault,
+    TransformFault,
+    resolve_fault_targets,
+)
+
+__all__ = [
+    "BiasDriftFault",
+    "CorrelatedFaultGroup",
+    "DeadRegionImageFault",
+    "FaultMetadata",
+    "FaultSchedule",
+    "FaultTarget",
+    "IntermittentDropoutFault",
+    "IntermittentSchedule",
+    "LossOfEffectivenessFault",
+    "ScaleFault",
+    "ScheduledFault",
+    "StuckValueFault",
+    "TransformFault",
+    "resolve_fault_targets",
+]
